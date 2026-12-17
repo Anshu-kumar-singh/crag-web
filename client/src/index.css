@@ -1,5 +1,42 @@
 @import "tailwindcss";
 
-body {
-  @apply bg-slate-950 text-slate-100 antialiased;
+/* Design tokens: Tailwind turns these into classes like bg-paper, text-ink, border-line */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader", Georgia, serif;
+
+  --color-paper: #f5f4f1;   /* page background */
+  --color-card: #ffffff;    /* cards */
+  --color-line: #e3e1db;    /* borders */
+  --color-ink: #1c1b19;     /* main text, buttons */
+  --color-muted: #6e6b64;   /* secondary text */
+  --color-good: #2f7d4f;    /* success */
+  --color-bad: #b3261e;     /* error */
 }
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--color-ink);
+  color: white;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.6rem;
+  padding: 0.6rem 1.2rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: white;
+  background: var(--color-ink);
+  transition: background 0.15s;
+}
+.btn-primary:hover:not(:disabled) { background: #3a3833; }
+.btn-primary:disabled { opacity: 0.35; cursor: not-allowed; }
