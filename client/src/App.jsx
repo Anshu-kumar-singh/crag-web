@@ -1,3 +1,4 @@
+import AnswerCard from './components/AnswerCard'
 import { useState } from 'react'
 import { askQuestion } from './api'
 import UploadCard from './components/UploadCard'

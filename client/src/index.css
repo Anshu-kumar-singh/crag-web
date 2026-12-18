@@ -1,42 +1,32 @@
-@import "tailwindcss";
-
-/* Design tokens: Tailwind turns these into classes like bg-paper, text-ink, border-line */
-@theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Newsreader", Georgia, serif;
-
-  --color-paper: #f5f4f1;   /* page background */
-  --color-card: #ffffff;    /* cards */
-  --color-line: #e3e1db;    /* borders */
-  --color-ink: #1c1b19;     /* main text, buttons */
-  --color-muted: #6e6b64;   /* secondary text */
-  --color-good: #2f7d4f;    /* success */
-  --color-bad: #b3261e;     /* error */
+/* Styling for markdown inside the answer card */
+.prose-answer p { margin-bottom: 0.85rem; line-height: 1.7; }
+.prose-answer ul { list-style: disc; padding-left: 1.4rem; margin-bottom: 0.85rem; }
+.prose-answer ol { list-style: decimal; padding-left: 1.4rem; margin-bottom: 0.85rem; }
+.prose-answer li { margin-bottom: 0.3rem; line-height: 1.65; }
+.prose-answer strong { font-weight: 600; }
+.prose-answer a { text-decoration: underline; }
+.prose-answer h1, .prose-answer h2, .prose-answer h3 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  margin: 1.2rem 0 0.5rem;
 }
-
-body {
+.prose-answer h1 { font-size: 1.4rem; }
+.prose-answer h2 { font-size: 1.2rem; }
+.prose-answer h3 { font-size: 1.05rem; }
+.prose-answer code {
   background: var(--color-paper);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+  border: 1px solid var(--color-line);
+  border-radius: 0.35rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.85em;
 }
-
-::selection {
-  background: var(--color-ink);
-  color: white;
-}
-
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
+.prose-answer pre {
+  overflow-x: auto;
+  background: var(--color-paper);
+  border: 1px solid var(--color-line);
   border-radius: 0.6rem;
-  padding: 0.6rem 1.2rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: white;
-  background: var(--color-ink);
-  transition: background 0.15s;
+  padding: 0.85rem;
+  margin-bottom: 0.85rem;
 }
-.btn-primary:hover:not(:disabled) { background: #3a3833; }
-.btn-primary:disabled { opacity: 0.35; cursor: not-allowed; }
+.prose-answer pre code { border: 0; padding: 0; background: none; }
+.prose-answer > :last-child { margin-bottom: 0; }
