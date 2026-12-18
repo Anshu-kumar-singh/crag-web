@@ -115,3 +115,20 @@ def ask(body: AskBody):
             yield sse("error", {"message": str(e)})
 
     return StreamingResponse(stream(), media_type="text/event-stream")
+
+    # ---------------- NEW IN STEP 8 ----------------
+
+class CompareBody(BaseModel):
+    question: str
+    answer: str  # the CRAG + Self-RAG answer we already have
+
+
+@api.post("/api/compare")
+def compare(body: CompareBody):
+    if backend.retriever is None:
+        raise HTTPException(400, "Upload PDFs first.")
+    try:
+        # runs plain RAG, then asks the LLM judge which answer is better
+        return backend.compare_node({"question": body.question, "answer": body.answer})
+    except Exception as e:
+        raise HTTPException(500, str(e))

@@ -43,3 +43,14 @@ export async function askQuestion(query, onStep) {
   }
   return result
 }
+
+// Runs plain RAG on the same question and asks an LLM judge which answer is better.
+export async function compareAnswers(question, answer) {
+  const res = await fetch('/api/compare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, answer }),
+  })
+  if (!res.ok) throw new Error((await res.json()).detail || 'Compare failed')
+  return res.json()
+}
