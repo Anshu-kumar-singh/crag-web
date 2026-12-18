@@ -29,7 +29,7 @@ retriever = None  # set by set_active_vector_store()
 #---------------------
 # loading the model
 #---------------------
-llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0)
+llm = ChatGroq(model="openai/gpt-oss-120b", temperature=0)
 
 
 # deciding the uppder limit and lower limit so we can differentiate btw correct and incorrect
