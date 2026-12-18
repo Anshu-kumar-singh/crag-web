@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { askQuestion } from './api'
 import Sidebar from './components/Sidebar'
 import UploadCard from './components/UploadCard'
@@ -14,8 +14,24 @@ export default function App() {
   const [running, setRunning] = useState(false)
   const [steps, setSteps] = useState([])     // live pipeline steps
   const [result, setResult] = useState(null) // current answer
-  const [history, setHistory] = useState([]) // [{ query, result, steps }]
   const [error, setError] = useState('')
+
+  // history is loaded from the browser's localStorage on start, and saved on every change
+  const [history, setHistory] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('crag-history')) || []
+    } catch {
+      return []
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('crag-history', JSON.stringify(history))
+    } catch {
+      // storage can be blocked or full; the app still works without it
+    }
+  }, [history])
 
   const ask = async (query) => {
     setRunning(true)
@@ -51,9 +67,20 @@ export default function App() {
     setError('')
   }
 
+  const clearHistory = () => {
+    setHistory([])
+    setResult(null)
+    setSteps([])
+  }
+
   return (
     <div className="flex min-h-screen">
-      <Sidebar history={history} activeQuery={result?.question} onSelect={openFromHistory} />
+      <Sidebar
+        history={history}
+        activeQuery={result?.question}
+        onSelect={openFromHistory}
+        onClear={clearHistory}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="mx-auto max-w-2xl px-6 py-16">
