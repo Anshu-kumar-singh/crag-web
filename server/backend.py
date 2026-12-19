@@ -29,7 +29,7 @@ retriever = None  # set by set_active_vector_store()
 #---------------------
 # loading the model
 #---------------------
-llm = ChatGroq(model="openai/gpt-oss-120b", temperature=0)
+llm = ChatGroq(model="openai/gpt-oss-20b", temperature=0)
 
 
 # deciding the uppder limit and lower limit so we can differentiate btw correct and incorrect
@@ -150,7 +150,7 @@ decide_retrieval_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-should_retrieve_llm = llm.with_structured_output(RetrieveDecision)
+should_retrieve_llm = llm.with_structured_output(RetrieveDecision, method="json_schema")
 
 # the variable decision is of type RetrieveDecision.
 def decide_retrieval(state: State) -> State:# ********** Note this type of invoking .
@@ -217,7 +217,7 @@ doc_eval_prompt = ChatPromptTemplate.from_messages(  # Creates a LangChain promp
     ]
 )
 
-doc_eval_chain = doc_eval_prompt | llm.with_structured_output(DocEvalScore) # making chain and giving it to llm
+doc_eval_chain = doc_eval_prompt | llm.with_structured_output(DocEvalScore, method="json_schema") # making chain and giving it to llm
 
 
 def eval_each_doc_node(state: State) -> State:
@@ -284,7 +284,7 @@ filter_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-filter_chain = filter_prompt | llm.with_structured_output(KeepOrDrop) # it remove the sentance which are not usefull according to the query
+filter_chain = filter_prompt | llm.with_structured_output(KeepOrDrop, method="json_schema") # it remove the sentance which are not usefull according to the query
 
 
 # This node is basically a context cleaner.
@@ -341,7 +341,7 @@ rewrite_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-rewrite_chain = rewrite_prompt | llm.with_structured_output(WebQuery)
+rewrite_chain = rewrite_prompt | llm.with_structured_output(WebQuery, method="json_schema")
 
 
 def rewrite_query_node(state: State) -> State: # Creates a LangGraph node.
@@ -425,7 +425,7 @@ issup_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-issup_llm = llm.with_structured_output(IsSUPDecision)
+issup_llm = llm.with_structured_output(IsSUPDecision, method="json_schema")
 
 def is_sup(state: State) -> State:
     decision: IsSUPDecision = issup_llm.invoke(
@@ -515,7 +515,7 @@ isuse_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-isuse_llm = llm.with_structured_output(IsUSEDecision)
+isuse_llm = llm.with_structured_output(IsUSEDecision, method="json_schema")
 
 def is_use(state: State) -> State:
     decision: IsUSEDecision = isuse_llm.invoke(
@@ -673,7 +673,7 @@ comparison_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
-comparison_llm = llm.with_structured_output(ComparisonResult)
+comparison_llm = llm.with_structured_output(ComparisonResult, method="json_schema")
 
 def compare_node(state: State) -> State:
     rag_answer = plain_rag_answer(state["question"])
