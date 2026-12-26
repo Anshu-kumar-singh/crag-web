@@ -6,6 +6,7 @@ import AskBox from './components/AskBox'
 import Pipeline from './components/Pipeline'
 import AnswerCard from './components/AnswerCard'
 import CompareCard from './components/CompareCard'
+import GraphPanel from './components/GraphPanel'
 
 const PIPELINE = ['Retrieve', 'Grade', 'Web search', 'Refine', 'Generate', 'Self-check']
 
@@ -110,6 +111,8 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      <GraphPanel />
     </div>
   )
 }
