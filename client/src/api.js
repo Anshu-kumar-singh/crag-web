@@ -1,10 +1,21 @@
 // All calls to the FastAPI server live here.
 
+// Turns a failed response into a readable message.
+async function errorMessage(res, fallback) {
+  try {
+    const data = await res.json()
+    return data.detail || fallback
+  } catch {
+    // empty or non-JSON reply: usually the server isn't running
+    return 'Cannot reach the server. Is uvicorn running on port 8000?'
+  }
+}
+
 export async function uploadPdfs(files) {
   const form = new FormData()
   files.forEach((f) => form.append('files', f))
   const res = await fetch('/api/upload', { method: 'POST', body: form })
-  if (!res.ok) throw new Error((await res.json()).detail || 'Upload failed')
+  if (!res.ok) throw new Error(await errorMessage(res, 'Upload failed'))
   return res.json()
 }
 
@@ -16,7 +27,7 @@ export async function askQuestion(query, onStep) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query }),
   })
-  if (!res.ok) throw new Error((await res.json()).detail || 'Request failed')
+  if (!res.ok) throw new Error(await errorMessage(res, 'Request failed'))
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -51,6 +62,6 @@ export async function compareAnswers(question, answer) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, answer }),
   })
-  if (!res.ok) throw new Error((await res.json()).detail || 'Compare failed')
+  if (!res.ok) throw new Error(await errorMessage(res, 'Compare failed'))
   return res.json()
 }

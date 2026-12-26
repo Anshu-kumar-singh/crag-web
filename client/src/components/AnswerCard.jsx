@@ -1,4 +1,5 @@
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 const TONE = {
   good: 'border-good/25 bg-good/10 text-good',
@@ -29,6 +30,19 @@ const USEFUL = {
   not_useful: ['bad', 'Not useful'],
 }
 
+// The model sometimes writes <br> tags. Markdown shows them as raw text, so convert them:
+// inside a table row keep everything on one line, elsewhere use a real line break.
+function clean(text) {
+  return (text || '')
+    .split('\n')
+    .map((line) =>
+      line.trim().startsWith('|')
+        ? line.replace(/<br\s*\/?>/gi, '; ')
+        : line.replace(/<br\s*\/?>/gi, '\n'),
+    )
+    .join('\n')
+}
+
 export default function AnswerCard({ result }) {
   const verdict = VERDICT[result.verdict]
   const support = SUPPORT[result.issup]
@@ -50,7 +64,7 @@ export default function AnswerCard({ result }) {
       </div>
 
       <div className="prose-answer mt-5 text-[15px]">
-        <ReactMarkdown>{result.answer || ''}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{clean(result.answer)}</ReactMarkdown>
       </div>
 
       {(pdfPages.length > 0 || webSources.length > 0) && (

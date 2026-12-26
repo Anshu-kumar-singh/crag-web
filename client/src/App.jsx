@@ -11,10 +11,11 @@ import GraphPanel from './components/GraphPanel'
 const PIPELINE = ['Retrieve', 'Grade', 'Web search', 'Refine', 'Generate', 'Self-check']
 
 export default function App() {
-  const [loaded, setLoaded] = useState([])   // names of uploaded PDFs
+  const [loaded, setLoaded] = useState([])     // names of uploaded PDFs
   const [running, setRunning] = useState(false)
-  const [steps, setSteps] = useState([])     // live pipeline steps
-  const [result, setResult] = useState(null) // current answer
+  const [steps, setSteps] = useState([])       // readable step labels
+  const [visited, setVisited] = useState([])   // node names, for the live graph
+  const [result, setResult] = useState(null)   // current answer
   const [error, setError] = useState('')
 
   // history is loaded from the browser's localStorage on start, and saved on every change
@@ -39,15 +40,22 @@ export default function App() {
     setError('')
     setResult(null)
     setSteps([])
+    setVisited([])
     const collected = []
+    const nodes = []
     try {
       const res = await askQuestion(query, (s) => {
         collected.push(s.label)
+        nodes.push(s.node)
         setSteps([...collected])
+        setVisited([...nodes])
       })
       setResult(res)
       // save to history (replace if the same question was asked before)
-      setHistory((h) => [...h.filter((x) => x.query !== query), { query, result: res, steps: collected }])
+      setHistory((h) => [
+        ...h.filter((x) => x.query !== query),
+        { query, result: res, steps: collected, visited: nodes },
+      ])
     } catch (e) {
       setError(e.message)
     } finally {
@@ -65,6 +73,7 @@ export default function App() {
   const openFromHistory = (h) => {
     setResult(h.result)
     setSteps(h.steps)
+    setVisited(h.visited || [])
     setError('')
   }
 
@@ -72,6 +81,7 @@ export default function App() {
     setHistory([])
     setResult(null)
     setSteps([])
+    setVisited([])
   }
 
   return (
@@ -112,7 +122,7 @@ export default function App() {
         </div>
       </div>
 
-      <GraphPanel />
+      <GraphPanel visited={visited} running={running} finished={!!result} />
     </div>
   )
 }
