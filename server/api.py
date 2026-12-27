@@ -11,6 +11,7 @@ from pydantic import BaseModel
 import auth
 import backend  # your existing LangGraph pipeline, unchanged
 import db
+import store
 
 api = FastAPI(title="CRAG + Self-RAG API")
 
@@ -50,7 +51,7 @@ def to_json_result(state: dict) -> dict:
 
 @api.get("/api/health")
 def health():
-    return {"ok": True, "docs_loaded": backend.retriever is not None}
+    return {"ok": True}
 
 
 # ---------- Auth ----------
@@ -84,22 +85,32 @@ def me(user=Depends(auth.current_user)):
     return user
 
 
-@api.post("/api/upload")
-async def upload(files: List[UploadFile] = File(...), user=Depends(auth.current_user)):
-    paths = []
-    names = []
-    for f in files:
-        if not (f.filename or "").lower().endswith(".pdf"):
-            raise HTTPException(400, f"{f.filename} is not a PDF")
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp.write(await f.read())
-            paths.append(tmp.name)
-        names.append(f.filename)
+@api.post("/api/threads/{thread_id}/upload")
+async def upload(thread_id: str, files: List[UploadFile] = File(...), user=Depends(auth.current_user)):
+    if not db.get_thread(thread_id, user["id"]):
+        raise HTTPException(404, "Thread not found.")
+    paths, names = [], []
     try:
-        backend.set_active_vector_store(paths)  # also deletes the temp files
-    except Exception as e:
-        raise HTTPException(500, f"Could not process PDFs: {e}")
-    return {"loaded": len(paths), "files": names}
+        for f in files:
+            if not (f.filename or "").lower().endswith(".pdf"):
+                raise HTTPException(400, f"{f.filename} is not a PDF")
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp.write(await f.read())
+                paths.append(tmp.name)
+            names.append(os.path.basename(f.filename))
+        try:
+            all_files = store.add_pdfs(thread_id, paths, names)  # indexed + saved to disk
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(500, f"Could not process PDFs: {e}")
+    finally:
+        for p in paths:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    return {"files": all_files}
 
 
 class AskBody(BaseModel):
@@ -144,8 +155,6 @@ def sse(event: str, data: dict) -> str:
 
 @api.post("/api/ask")
 def ask(body: AskBody, user=Depends(auth.current_user)):
-    if backend.retriever is None:
-        raise HTTPException(400, "Upload PDFs first.")
     q = body.query.strip()
     if not q:
         raise HTTPException(400, "Empty question.")
@@ -164,7 +173,7 @@ def ask(body: AskBody, user=Depends(auth.current_user)):
         try:
             # follow-ups like "tell me more about that" become standalone questions
             standalone = backend.condense_question(history, q)
-            state = backend.build_initial_state(standalone, history)
+            state = backend.build_initial_state(standalone, history, thread_id or "")
             # stream_mode="updates" yields {node_name: partial_state} after each node
             for update in backend.app.stream(
                 state, config={"recursion_limit": 80}, stream_mode="updates"
@@ -186,14 +195,17 @@ def ask(body: AskBody, user=Depends(auth.current_user)):
 class CompareBody(BaseModel):
     question: str
     answer: str
+    thread_id: Optional[str] = None
 
 
 @api.post("/api/compare")
 def compare(body: CompareBody, user=Depends(auth.current_user)):
-    if backend.retriever is None:
-        raise HTTPException(400, "Upload PDFs first.")
+    if body.thread_id and not db.get_thread(body.thread_id, user["id"]):
+        raise HTTPException(404, "Thread not found.")
     try:
-        return backend.compare_node({"question": body.question, "answer": body.answer})
+        return backend.compare_node(
+            {"question": body.question, "answer": body.answer, "thread_id": body.thread_id or ""}
+        )
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -219,7 +231,7 @@ def threads_get(thread_id: str, user=Depends(auth.current_user)):
     t = db.get_thread(thread_id, user["id"])
     if not t:
         raise HTTPException(404, "Thread not found.")
-    return {**t, "messages": db.get_messages(thread_id)}
+    return {**t, "messages": db.get_messages(thread_id), "files": store.list_files(thread_id)}
 
 
 @api.patch("/api/threads/{thread_id}")
@@ -233,5 +245,7 @@ def threads_rename(thread_id: str, body: TitleBody, user=Depends(auth.current_us
 
 @api.delete("/api/threads/{thread_id}")
 def threads_delete(thread_id: str, user=Depends(auth.current_user)):
-    db.delete_thread(thread_id, user["id"])
+    if db.get_thread(thread_id, user["id"]):
+        db.delete_thread(thread_id, user["id"])
+        store.delete(thread_id)  # remove this chat's PDF index from disk too
     return {"ok": True}

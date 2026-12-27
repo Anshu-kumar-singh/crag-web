@@ -2,11 +2,7 @@ from typing import List, TypedDict, Literal
 from pydantic import BaseModel, Field
 import re
 
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_community.vectorstores import FAISS
 from langchain_groq import ChatGroq
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 
@@ -15,16 +11,14 @@ from dotenv import load_dotenv
 
 from langchain_community.tools.tavily_search import TavilySearchResults
 
-import tempfile
-import os
+import store  # per-thread PDF indexes (saved on disk)
 
 load_dotenv()
 
 #---------------------
 # Embedding + LLM (shared setup, no vector store until PDFs are loaded)
 #---------------------
-embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-retriever = None  # set by set_active_vector_store()
+# (embeddings and the per-thread FAISS indexes now live in store.py)
 
 #---------------------
 # loading the model
@@ -40,6 +34,7 @@ LOWER_TH = 0.3
 # State
 class State(TypedDict):
     question: str # Stores the user's question (rewritten to be standalone if it was a follow-up)
+    thread_id: str # which chat thread this question belongs to (selects its PDFs)
     history: str # Recent conversation of this thread, formatted as text (short-term memory)
 
     docs: List[Document] # Stores all documents retrieved from the vector database.
@@ -79,33 +74,13 @@ class State(TypedDict):
 # -----------------------------
 # PDF loader — Windows-safe via tempfile
 # -----------------------------
-def set_active_vector_store(paths: list):
-    global retriever
-    docs = []
-    for p in paths:
-        docs += PyPDFLoader(p).load()
-        os.unlink(p)  # clean up temp file after loading
-
-    #---------------------
-    # text splitting
-    #---------------------
-    chunks = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=150).split_documents(docs)
-    for d in chunks:
-        d.page_content = d.page_content.encode("utf-8", "ignore").decode("utf-8", "ignore")
-
-    #---------------------
-    # Embedding
-    #---------------------
-    vs = FAISS.from_documents(chunks, embeddings) # storing it in vector store
-    retriever = vs.as_retriever(search_type="similarity", search_kwargs={"k": 4}) #retriver
-
-
 # -----------------------------
 # Initial state builder
 # -----------------------------
-def build_initial_state(question: str, history: str = "") -> dict:
+def build_initial_state(question: str, history: str = "", thread_id: str = "") -> dict:
     return {
         "question": question,
+        "thread_id": thread_id,
         "history": history,
         "docs": [],
         "good_docs": [],
@@ -231,7 +206,8 @@ def generate_direct(state: State) -> State:
 
 def retrieve_node(state: State) -> State:
     q = state["question"]
-    return {"docs": retriever.invoke(q)}  # we get the query from question state and use that for retriving the data
+    r = store.get_retriever(state.get("thread_id"))  # this thread's PDFs (None if it has none)
+    return {"docs": r.invoke(q) if r else []}  # no PDFs -> empty -> CRAG falls back to web search
 
 # -----------------------------
 # Score-based doc evaluator
@@ -702,10 +678,11 @@ app = g.compile()
 # Plain RAG (baseline) — just retrieve + generate, no grading,
 # But in the code, all of that (load, split, embedding, retriever) is already done at the top level (shared setup), and plain_rag_answer just reuses that same retriever. There's no separate load/split/embed for plain RAG.
 # -----------------------------
-def plain_rag_answer(question: str) -> str:
-    docs = retriever.invoke(question)  # plain retrieval, no grading
+def plain_rag_answer(question: str, thread_id: str = "") -> str:
+    r = store.get_retriever(thread_id)
+    docs = r.invoke(question) if r else []  # plain retrieval, no grading
     context = "\n\n".join(d.page_content for d in docs).strip()
-    out = (answer_prompt | llm).invoke({"question": question, "context": context})
+    out = (answer_prompt | llm).invoke({"question": question, "context": context, "history": "(none)"})
     return out.content
 
 
@@ -739,7 +716,7 @@ comparison_prompt = ChatPromptTemplate.from_messages(
 comparison_llm = llm.with_structured_output(ComparisonResult, method="json_schema")
 
 def compare_node(state: State) -> State:
-    rag_answer = plain_rag_answer(state["question"])
+    rag_answer = plain_rag_answer(state["question"], state.get("thread_id", ""))
     decision: ComparisonResult = comparison_llm.invoke(
         comparison_prompt.format_messages(
             question=state["question"],
