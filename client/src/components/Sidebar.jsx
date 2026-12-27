@@ -1,6 +1,6 @@
-import { MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
+import { LogOut, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
 
-export default function Sidebar({ threads, activeId, onNew, onSelect, onRename, onDelete }) {
+export default function Sidebar({ user, threads, activeId, onNew, onSelect, onRename, onDelete, onLogout }) {
   return (
     <aside className="hidden md:flex flex-col w-64 shrink-0 border-r border-line bg-card p-4 min-h-screen">
       <button onClick={onNew} className="btn-primary flex items-center justify-center gap-2 mb-4">
@@ -44,6 +44,17 @@ export default function Sidebar({ threads, activeId, onNew, onSelect, onRename, 
           ))}
         </ul>
       )}
+
+      <div className="mt-auto pt-4 border-t border-line flex items-center justify-between gap-2">
+        <span className="truncate text-xs text-muted" title={user?.email}>{user?.email}</span>
+        <button
+          onClick={onLogout}
+          title="Log out"
+          className="p-1.5 rounded text-muted hover:text-ink hover:bg-paper shrink-0"
+        >
+          <LogOut size={16} />
+        </button>
+      </div>
     </aside>
   )
 }

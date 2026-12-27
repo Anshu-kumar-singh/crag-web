@@ -1,22 +1,44 @@
 // All calls to the FastAPI backend live here.
 
-async function errorMessage(res, fallback) {
+const TOKEN_KEY = 'crag-token'
+
+export function getToken() {
+  try { return localStorage.getItem(TOKEN_KEY) } catch { return null }
+}
+export function setToken(t) {
+  try { localStorage.setItem(TOKEN_KEY, t) } catch { /* ignore */ }
+}
+export function clearToken() {
+  try { localStorage.removeItem(TOKEN_KEY) } catch { /* ignore */ }
+}
+
+const NO_SERVER = 'Cannot reach the server. Is uvicorn running on port 8000?'
+
+function withAuth(options = {}) {
+  const token = getToken()
+  const headers = { ...(options.headers || {}) }
+  if (token) headers.Authorization = `Bearer ${token}`
+  return { ...options, headers }
+}
+
+async function failure(res, fallback) {
+  let msg = NO_SERVER
   try {
-    const body = await res.json()
-    return body.detail || fallback
-  } catch {
-    return 'Cannot reach the server. Is uvicorn running on port 8000?'
-  }
+    msg = (await res.json()).detail || fallback
+  } catch { /* body was not JSON */ }
+  const err = new Error(msg)
+  err.status = res.status   // App.jsx logs the user out on 401
+  return err
 }
 
 async function request(url, options, fallback) {
   let res
   try {
-    res = await fetch(url, options)
+    res = await fetch(url, withAuth(options))
   } catch {
-    throw new Error('Cannot reach the server. Is uvicorn running on port 8000?')
+    throw new Error(NO_SERVER)
   }
-  if (!res.ok) throw new Error(await errorMessage(res, fallback))
+  if (!res.ok) throw await failure(res, fallback)
   return res.json()
 }
 
@@ -26,10 +48,19 @@ const json = (method, body) => ({
   body: JSON.stringify(body),
 })
 
-export function uploadPdfs(files) {
+// ---------- Auth ----------
+export const signup = (email, password) =>
+  request('/api/auth/signup', json('POST', { email, password }), 'Sign up failed')
+export const login = (email, password) =>
+  request('/api/auth/login', json('POST', { email, password }), 'Login failed')
+export const me = () => request('/api/auth/me', {}, 'Not logged in')
+
+// ---------- PDFs / questions ----------
+// PDFs belong to one chat thread
+export function uploadPdfs(threadId, files) {
   const form = new FormData()
   files.forEach((f) => form.append('files', f))
-  return request('/api/upload', { method: 'POST', body: form }, 'Upload failed')
+  return request(`/api/threads/${threadId}/upload`, { method: 'POST', body: form }, 'Upload failed')
 }
 
 // Runs the pipeline and calls onStep({node,label}) live as each graph node finishes.
@@ -37,11 +68,11 @@ export function uploadPdfs(files) {
 export async function askQuestion(query, threadId, onStep) {
   let res
   try {
-    res = await fetch('/api/ask', json('POST', { query, thread_id: threadId }))
+    res = await fetch('/api/ask', withAuth(json('POST', { query, thread_id: threadId })))
   } catch {
-    throw new Error('Cannot reach the server. Is uvicorn running on port 8000?')
+    throw new Error(NO_SERVER)
   }
-  if (!res.ok) throw new Error(await errorMessage(res, 'Request failed'))
+  if (!res.ok) throw await failure(res, 'Request failed')
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -68,8 +99,16 @@ export async function askQuestion(query, threadId, onStep) {
   return result
 }
 
+// App.jsx tells us which thread is open, so Compare uses that thread's PDFs
+let compareThreadId = null
+export const setCompareThread = (id) => { compareThreadId = id }
+
 export function compareAnswers(question, answer) {
-  return request('/api/compare', json('POST', { question, answer }), 'Compare failed')
+  return request(
+    '/api/compare',
+    json('POST', { question, answer, thread_id: compareThreadId }),
+    'Compare failed'
+  )
 }
 
 // ---------- Threads ----------

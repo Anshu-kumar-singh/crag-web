@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { BookOpen } from 'lucide-react'
 import {
-  askQuestion, createThread, deleteThread, getThread, listThreads, renameThread,
+  askQuestion, clearToken, createThread, deleteThread, getThread, getToken, listThreads, me,
+  renameThread, setCompareThread, uploadPdfs,
 } from './api'
+import AuthPage from './components/AuthPage'
 import Sidebar from './components/Sidebar'
 import UploadCard from './components/UploadCard'
 import AskBox from './components/AskBox'
@@ -12,7 +14,9 @@ import CompareCard from './components/CompareCard'
 import GraphPanel from './components/GraphPanel'
 
 export default function App() {
-  const [loaded, setLoaded] = useState([])        // names of uploaded PDFs
+  const [user, setUser] = useState(undefined)    // undefined = checking, null = logged out
+  const [files, setFiles] = useState([])          // PDF names of the open thread
+  const [uploading, setUploading] = useState(false)
   const [threads, setThreads] = useState([])      // sidebar list
   const [activeId, setActiveId] = useState(null)  // open thread (null = new chat)
   const [messages, setMessages] = useState([])    // [{role, content, result}]
@@ -21,21 +25,47 @@ export default function App() {
   const [visited, setVisited] = useState([])      // live node names (for the graph)
   const [error, setError] = useState('')
 
+  // On first load: if we have a saved token, ask the server who we are
+  useEffect(() => {
+    if (!getToken()) { setUser(null); return }
+    me().then(setUser).catch(() => { clearToken(); setUser(null) })
+  }, [])
+
+  const logout = () => {
+    clearToken()
+    setUser(null)
+    setThreads([])
+    setActiveId(null)
+    setMessages([])
+    setFiles([])
+    setSteps([])
+    setVisited([])
+    setError('')
+  }
+
+  // Every API error goes through here: an expired login (401) sends you back to the login page
+  const fail = (e) => {
+    if (e.status === 401) logout()
+    else setError(e.message)
+  }
+
   const refreshThreads = async () => {
     try {
       setThreads(await listThreads())
     } catch (e) {
-      setError(e.message)
+      fail(e)
     }
   }
 
-  useEffect(() => { refreshThreads() }, [])
+  useEffect(() => { if (user) refreshThreads() }, [user])
+  useEffect(() => { setCompareThread(activeId) }, [activeId])
 
   const resetLive = () => { setSteps([]); setVisited([]); setError('') }
 
   const newChat = () => {
     setActiveId(null)
     setMessages([])
+    setFiles([])
     resetLive()
   }
 
@@ -45,9 +75,10 @@ export default function App() {
       const t = await getThread(id)
       setActiveId(id)
       setMessages(t.messages)
+      setFiles(t.files || [])
       resetLive()
     } catch (e) {
-      setError(e.message)
+      fail(e)
     }
   }
 
@@ -58,7 +89,7 @@ export default function App() {
       await renameThread(t.id, title.trim())
       refreshThreads()
     } catch (e) {
-      setError(e.message)
+      fail(e)
     }
   }
 
@@ -69,7 +100,28 @@ export default function App() {
       if (t.id === activeId) newChat()
       refreshThreads()
     } catch (e) {
-      setError(e.message)
+      fail(e)
+    }
+  }
+
+  // Uploading in a brand-new chat creates the thread first, so the PDFs have somewhere to live
+  const onUpload = async (list) => {
+    setUploading(true)
+    setError('')
+    try {
+      let id = activeId
+      if (!id) {
+        const t = await createThread()
+        id = t.id
+        setActiveId(id)
+      }
+      const res = await uploadPdfs(id, list)
+      setFiles(res.files)
+      refreshThreads()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -96,7 +148,7 @@ export default function App() {
       })
       setMessages((m) => [...m, { role: 'assistant', content: res.answer || '', result: res }])
     } catch (e) {
-      setError(e.message)
+      fail(e)
     } finally {
       setRunning(false)
       refreshThreads()
@@ -119,9 +171,14 @@ export default function App() {
 
   const lastAssistantIndex = messages.map((m) => m.role).lastIndexOf('assistant')
 
+  if (user === undefined) return null  // still checking the saved login
+  if (user === null) return <AuthPage onAuthed={setUser} />
+
   return (
     <div className="flex">
       <Sidebar
+        user={user}
+        onLogout={logout}
         threads={threads}
         activeId={activeId}
         onNew={newChat}
@@ -143,7 +200,7 @@ export default function App() {
           </p>
         </header>
 
-        <UploadCard loaded={loaded} onLoaded={setLoaded} />
+        <UploadCard files={files} busy={uploading} onUpload={onUpload} />
 
         {messages.map((m, i) =>
           m.role === 'user' ? (
@@ -168,7 +225,7 @@ export default function App() {
           <div className="rounded-xl border border-bad/30 bg-bad/10 p-4 text-sm text-bad">{error}</div>
         )}
 
-        <AskBox disabled={loaded.length === 0} running={running} onAsk={ask} />
+        <AskBox disabled={uploading} running={running} onAsk={ask} />
       </main>
 
       <GraphPanel visited={visited} running={running} finished={visited.length > 0 && !running} />
