@@ -1,16 +1,19 @@
 import json
 import os
 import tempfile
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import backend  # your existing pipeline, unchanged
+import backend  # your existing LangGraph pipeline, unchanged
+import db
 
 api = FastAPI(title="CRAG + Self-RAG API")
+
+db.init_db()  # creates chat.db and the tables on first run
 
 api.add_middleware(
     CORSMiddleware,
@@ -19,33 +22,8 @@ api.add_middleware(
     allow_headers=["*"],
 )
 
-
-@api.get("/api/health")
-def health():
-    return {"ok": True, "docs_loaded": backend.retriever is not None}
-
-
-@api.post("/api/upload")
-async def upload(files: List[UploadFile] = File(...)):
-    paths, names = [], []
-    for f in files:
-        if not (f.filename or "").lower().endswith(".pdf"):
-            raise HTTPException(400, f"{f.filename} is not a PDF")
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp.write(await f.read())
-            paths.append(tmp.name)
-        names.append(f.filename)
-    try:
-        backend.set_active_vector_store(paths)
-    except Exception as e:
-        raise HTTPException(500, f"Could not process PDFs: {e}")
-    return {"loaded": len(paths), "files": names}
-
-
-# ---------------- NEW IN STEP 5 ----------------
-
-# State fields that are safe to send to the browser. The Document objects
-# (docs, good_docs, web_docs) can't be turned into JSON directly, so we skip them.
+# Fields from the graph state that are safe/useful to send to the browser
+# (Document objects are not JSON serializable, so we skip docs/good_docs/web_docs).
 RESULT_FIELDS = [
     "question", "answer", "verdict", "reason", "web_query", "issup",
     "evidence", "retries", "isuse", "use_reason", "rewrite_tries",
@@ -56,7 +34,9 @@ RESULT_FIELDS = [
 def to_json_result(state: dict) -> dict:
     out = {k: state.get(k) for k in RESULT_FIELDS}
     out["sources"] = [
-        {"title": d.metadata.get("title"), "url": d.metadata.get("url")}
+        {"title": d.metadata.get("title") or f"Page {d.metadata.get('page', 0) + 1}",
+         "url": d.metadata.get("url"),
+         "snippet": d.page_content[:200]}
         for d in (state.get("web_docs") or [])
     ]
     out["pdf_sources"] = [
@@ -67,14 +47,42 @@ def to_json_result(state: dict) -> dict:
     return out
 
 
-# Readable names for each graph node, shown live in the UI
+@api.get("/api/health")
+def health():
+    return {"ok": True, "docs_loaded": backend.retriever is not None}
+
+
+@api.post("/api/upload")
+async def upload(files: List[UploadFile] = File(...)):
+    paths = []
+    names = []
+    for f in files:
+        if not (f.filename or "").lower().endswith(".pdf"):
+            raise HTTPException(400, f"{f.filename} is not a PDF")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(await f.read())
+            paths.append(tmp.name)
+        names.append(f.filename)
+    try:
+        backend.set_active_vector_store(paths)  # also deletes the temp files
+    except Exception as e:
+        raise HTTPException(500, f"Could not process PDFs: {e}")
+    return {"loaded": len(paths), "files": names}
+
+
+class AskBody(BaseModel):
+    query: str
+    thread_id: Optional[str] = None
+
+
+# Human-readable labels for each graph node, shown live in the UI
 NODE_LABELS = {
     "decide_retrieval": "Deciding if retrieval is needed",
     "generate_direct": "Answering from general knowledge",
     "retrieve": "Retrieving chunks from your PDFs",
     "eval_each_doc": "Grading each retrieved chunk",
     "rewrite_query": "Rewriting query for web search",
-    "web_search": "Searching the web",
+    "web_search": "Searching the web (Tavily)",
     "refine": "Filtering context sentence by sentence",
     "generate": "Generating answer",
     "is_sup": "Checking the answer is grounded (IsSUP)",
@@ -85,12 +93,7 @@ NODE_LABELS = {
 
 
 def sse(event: str, data: dict) -> str:
-    # SSE message format: "event: name", "data: json", then a blank line
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
-
-
-class AskBody(BaseModel):
-    query: str
 
 
 @api.post("/api/ask")
@@ -101,26 +104,37 @@ def ask(body: AskBody):
     if not q:
         raise HTTPException(400, "Empty question.")
 
+    thread_id = body.thread_id
+    if thread_id:
+        if not db.get_thread(thread_id):
+            raise HTTPException(404, "Thread not found.")
+        if db.count_messages(thread_id) == 0:
+            db.rename_thread(thread_id, q[:50])  # first question becomes the title
+        db.add_message(thread_id, "user", q)
+
     def stream():
         state = backend.build_initial_state(q)
         try:
+            # stream_mode="updates" yields {node_name: partial_state} after each node
             for update in backend.app.stream(
                 state, config={"recursion_limit": 80}, stream_mode="updates"
             ):
                 for node, delta in update.items():
-                    state.update(delta or {})  # keep our own copy of the full state
+                    state.update(delta or {})
                     yield sse("step", {"node": node, "label": NODE_LABELS.get(node, node)})
-            yield sse("result", to_json_result(state))
+            result = to_json_result(state)
+            if thread_id:
+                db.add_message(thread_id, "assistant", result.get("answer") or "", result)
+            yield sse("result", result)
         except Exception as e:
             yield sse("error", {"message": str(e)})
 
     return StreamingResponse(stream(), media_type="text/event-stream")
 
-    # ---------------- NEW IN STEP 8 ----------------
 
 class CompareBody(BaseModel):
     question: str
-    answer: str  # the CRAG + Self-RAG answer we already have
+    answer: str
 
 
 @api.post("/api/compare")
@@ -128,7 +142,45 @@ def compare(body: CompareBody):
     if backend.retriever is None:
         raise HTTPException(400, "Upload PDFs first.")
     try:
-        # runs plain RAG, then asks the LLM judge which answer is better
         return backend.compare_node({"question": body.question, "answer": body.answer})
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+# ---------- Threads ----------
+
+class TitleBody(BaseModel):
+    title: str
+
+
+@api.get("/api/threads")
+def threads_list():
+    return db.list_threads()
+
+
+@api.post("/api/threads")
+def threads_create():
+    return db.create_thread()
+
+
+@api.get("/api/threads/{thread_id}")
+def threads_get(thread_id: str):
+    t = db.get_thread(thread_id)
+    if not t:
+        raise HTTPException(404, "Thread not found.")
+    return {**t, "messages": db.get_messages(thread_id)}
+
+
+@api.patch("/api/threads/{thread_id}")
+def threads_rename(thread_id: str, body: TitleBody):
+    if not db.get_thread(thread_id):
+        raise HTTPException(404, "Thread not found.")
+    title = body.title.strip()[:80] or "New chat"
+    db.rename_thread(thread_id, title)
+    return {"id": thread_id, "title": title}
+
+
+@api.delete("/api/threads/{thread_id}")
+def threads_delete(thread_id: str):
+    db.delete_thread(thread_id)
+    return {"ok": True}

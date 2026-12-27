@@ -1,32 +1,46 @@
-// All calls to the FastAPI server live here.
+// All calls to the FastAPI backend live here.
 
-// Turns a failed response into a readable message.
 async function errorMessage(res, fallback) {
   try {
-    const data = await res.json()
-    return data.detail || fallback
+    const body = await res.json()
+    return body.detail || fallback
   } catch {
-    // empty or non-JSON reply: usually the server isn't running
     return 'Cannot reach the server. Is uvicorn running on port 8000?'
   }
 }
 
-export async function uploadPdfs(files) {
-  const form = new FormData()
-  files.forEach((f) => form.append('files', f))
-  const res = await fetch('/api/upload', { method: 'POST', body: form })
-  if (!res.ok) throw new Error(await errorMessage(res, 'Upload failed'))
+async function request(url, options, fallback) {
+  let res
+  try {
+    res = await fetch(url, options)
+  } catch {
+    throw new Error('Cannot reach the server. Is uvicorn running on port 8000?')
+  }
+  if (!res.ok) throw new Error(await errorMessage(res, fallback))
   return res.json()
 }
 
-// Runs the pipeline. Calls onStep(data) live as each graph node finishes,
-// and resolves with the final result object.
-export async function askQuestion(query, onStep) {
-  const res = await fetch('/api/ask', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
-  })
+const json = (method, body) => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export function uploadPdfs(files) {
+  const form = new FormData()
+  files.forEach((f) => form.append('files', f))
+  return request('/api/upload', { method: 'POST', body: form }, 'Upload failed')
+}
+
+// Runs the pipeline and calls onStep({node,label}) live as each graph node finishes.
+// Resolves with the final result object.
+export async function askQuestion(query, threadId, onStep) {
+  let res
+  try {
+    res = await fetch('/api/ask', json('POST', { query, thread_id: threadId }))
+  } catch {
+    throw new Error('Cannot reach the server. Is uvicorn running on port 8000?')
+  }
   if (!res.ok) throw new Error(await errorMessage(res, 'Request failed'))
 
   const reader = res.body.getReader()
@@ -39,14 +53,13 @@ export async function askQuestion(query, onStep) {
     if (done) break
     buffer += decoder.decode(value, { stream: true })
 
-    // each SSE message ends with a blank line
+    // SSE messages are separated by a blank line
     const messages = buffer.split('\n\n')
-    buffer = messages.pop() // keep the unfinished tail for the next chunk
+    buffer = messages.pop()
 
     for (const msg of messages) {
       const event = /^event: (.*)$/m.exec(msg)?.[1]
-      const dataLine = /^data: (.*)$/m.exec(msg)?.[1]
-      const data = dataLine ? JSON.parse(dataLine) : {}
+      const data = JSON.parse(/^data: (.*)$/m.exec(msg)?.[1] || '{}')
       if (event === 'step') onStep(data)
       else if (event === 'result') result = data
       else if (event === 'error') throw new Error(data.message)
@@ -55,13 +68,15 @@ export async function askQuestion(query, onStep) {
   return result
 }
 
-// Runs plain RAG on the same question and asks an LLM judge which answer is better.
-export async function compareAnswers(question, answer) {
-  const res = await fetch('/api/compare', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, answer }),
-  })
-  if (!res.ok) throw new Error(await errorMessage(res, 'Compare failed'))
-  return res.json()
+export function compareAnswers(question, answer) {
+  return request('/api/compare', json('POST', { question, answer }), 'Compare failed')
 }
+
+// ---------- Threads ----------
+export const listThreads = () => request('/api/threads', {}, 'Could not load chats')
+export const createThread = () => request('/api/threads', { method: 'POST' }, 'Could not create chat')
+export const getThread = (id) => request(`/api/threads/${id}`, {}, 'Could not open chat')
+export const renameThread = (id, title) =>
+  request(`/api/threads/${id}`, json('PATCH', { title }), 'Could not rename chat')
+export const deleteThread = (id) =>
+  request(`/api/threads/${id}`, { method: 'DELETE' }, 'Could not delete chat')

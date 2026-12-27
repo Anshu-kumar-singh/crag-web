@@ -29,7 +29,7 @@ retriever = None  # set by set_active_vector_store()
 #---------------------
 # loading the model
 #---------------------
-llm = ChatGroq(model="openai/gpt-oss-20b", temperature=0)
+llm = ChatGroq(model="openai/gpt-oss-120b", temperature=0)
 
 
 # deciding the uppder limit and lower limit so we can differentiate btw correct and incorrect
@@ -139,11 +139,14 @@ decide_retrieval_prompt = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You decide whether retrieval is needed.\n"
+            "You decide whether retrieval from the user's uploaded documents is needed.\n"
             "Return JSON with key: should_retrieve (boolean).\n\n"
             "Guidelines:\n"
-            "- should_retrieve=True if answering requires specific facts from the source documents.\n"
-            "- should_retrieve=False for general explanations/definitions.\n"
+            "- should_retrieve=True for any question about a specific person, company, project, resume, document or file, "
+            "or anything that could be answered from the uploaded documents.\n"
+            "- should_retrieve=True if the question mentions the pdf, document, resume or file.\n"
+            "- should_retrieve=False ONLY for purely generic knowledge questions "
+            "(e.g. 'what is a neural network') that clearly do not depend on any document.\n"
             "- If unsure, choose True."
         ),
         ("human", "Question: {question}"),
@@ -195,9 +198,13 @@ def retrieve_node(state: State) -> State:
 # Score-based doc evaluator
 # -----------------------------
 
-class DocEvalScore(BaseModel): # This Creates a structured output format. (froceing the llm to give the out put in this formate only )
-    score: float # stores relevance score.
-    reason: str # stores explanation.
+class ChunkScore(BaseModel):
+    index: int    # which chunk this score is for (0-based, as numbered in the prompt)
+    score: float  # relevance score in [0.0, 1.0]
+
+
+class DocEvalBatch(BaseModel): # ONE call scores ALL retrieved chunks (instead of one call per chunk)
+    scores: List[ChunkScore]
 
 
 doc_eval_prompt = ChatPromptTemplate.from_messages(  # Creates a LangChain prompt.
@@ -205,33 +212,35 @@ doc_eval_prompt = ChatPromptTemplate.from_messages(  # Creates a LangChain promp
         (
             "system", # System instructions for the LLM.
             "You are a strict retrieval evaluator for RAG.\n"
-            "You will be given ONE retrieved chunk and a question.\n"
-            "Return a relevance score in [0.0, 1.0].\n"
+            "You will be given a question and several numbered retrieved chunks.\n"
+            "For EACH chunk return its index and a relevance score in [0.0, 1.0].\n"
             "- 1.0: chunk alone is sufficient to answer fully/mostly\n"
             "- 0.0: chunk is irrelevant\n"
             "Be conservative with high scores.\n"
-            "Also return a short reason.\n"
-            "Output JSON only.",
+            "Return one entry per chunk. Output JSON only.",
         ),
-        ("human", "Question: {question}\n\nChunk:\n{chunk}"), # what i should write chat gpt
+        ("human", "Question: {question}\n\nChunks:\n{chunks}"),
     ]
 )
 
-doc_eval_chain = doc_eval_prompt | llm.with_structured_output(DocEvalScore, method="json_schema") # making chain and giving it to llm
+doc_eval_chain = doc_eval_prompt | llm.with_structured_output(DocEvalBatch, method="json_schema")
 
 
 def eval_each_doc_node(state: State) -> State:
     q = state["question"] # get the question
-    scores: List[float] = [] #empty list store score
-    good: List[Document] = [] # Store useful docs.
+    docs = state["docs"]
+    scores: List[float] = [0.0] * len(docs) # one score per chunk (0.0 if the LLM skipped it)
 
-    for d in state["docs"]: # Loop Through Retrieved Docs
-        out = doc_eval_chain.invoke({"question": q, "chunk": d.page_content}) # LLM evaluates chunk.(return the score and reason as we have mention previously )
-        scores.append(out.score) # Save Score
+    if docs:
+        # number the chunks so the LLM can score them all in a single call
+        chunks_text = "\n\n".join(f"[{i}]\n{d.page_content}" for i, d in enumerate(docs))
+        out = doc_eval_chain.invoke({"question": q, "chunks": chunks_text})
+        for item in out.scores:
+            if 0 <= item.index < len(docs):
+                scores[item.index] = item.score
 
-        # Store useful documents.(bec we want the value which are greater the lowe threshold)
-        if out.score > LOWER_TH:
-            good.append(d)
+    # Store useful documents.(bec we want the value which are greater the lowe threshold)
+    good: List[Document] = [d for d, sc in zip(docs, scores) if sc > LOWER_TH]
     #------------X---------------
     # This line we update the state while comparing the result with threshold
     # CORRECT: at least one doc > UPPER_TH
@@ -268,8 +277,8 @@ def decompose_to_sentences(text: str) -> List[str]:
     return [s.strip() for s in sentences if len(s.strip()) > 20]
 
 # FILTER (LLM judge)
-class KeepOrDrop(BaseModel):
-    keep: bool # llm must return the ans true or false only
+class KeepIndices(BaseModel):
+    keep: List[int] # indices of the sentences that help answer the question
 
 
 filter_prompt = ChatPromptTemplate.from_messages(
@@ -277,14 +286,17 @@ filter_prompt = ChatPromptTemplate.from_messages(
         (
             "system",
             "You are a strict relevance filter.\n"
-            "Return keep=true only if the sentence directly helps answer the question.\n"
-            "Use ONLY the sentence. Output JSON only.",
+            "You will be given a question and numbered sentences.\n"
+            "Return keep = the list of indices of sentences that directly help answer the question.\n"
+            "Use ONLY the sentences. Return an empty list if none help. Output JSON only.",
         ),
-        ("human", "Question: {question}\n\nSentence:\n{sentence}"),
+        ("human", "Question: {question}\n\nSentences:\n{sentences}"),
     ]
 )
 
-filter_chain = filter_prompt | llm.with_structured_output(KeepOrDrop, method="json_schema") # it remove the sentance which are not usefull according to the query
+filter_chain = filter_prompt | llm.with_structured_output(KeepIndices, method="json_schema") # keeps only the useful sentences
+
+FILTER_BATCH = 40 # sentences judged per LLM call
 
 
 # This node is basically a context cleaner.
@@ -306,9 +318,12 @@ def refine(state: State) -> State:
     strips = decompose_to_sentences(context)  # Convert the big text into individual sentences.
 
     kept: List[str] = [] # Create an empty list for useful sentences.
-    for s in strips: # Loop through every sentence.
-        if filter_chain.invoke({"question": q, "sentence": s}).keep:  # Does this sentence help answer the question?
-            kept.append(s)
+    for start in range(0, len(strips), FILTER_BATCH): # judge sentences in batches, not one by one
+        batch = strips[start:start + FILTER_BATCH]
+        numbered = "\n".join(f"[{i}] {sent}" for i, sent in enumerate(batch))
+        out = filter_chain.invoke({"question": q, "sentences": numbered})
+        keep_idx = {i for i in out.keep if 0 <= i < len(batch)}
+        kept.extend(sent for i, sent in enumerate(batch) if i in keep_idx) # keeps the original order
 
     refined_context = "\n".join(kept).strip() # Combine the kept sentences into a final clean context.
 
@@ -380,7 +395,10 @@ answer_prompt = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You are a helpful ML tutor. Answer ONLY using the provided context.\n"
+            "You are a helpful assistant. Answer ONLY using the provided context.\n"
+            "Be concise: give a short direct answer first, then at most 5 short bullet points if needed.\n"
+            "Use simple Markdown only: short paragraphs and '-' bullet lists. "
+            "Never use tables, HTML tags or <br>.\n"
             "If the context is empty or insufficient, say: 'I don't know.'",
         ),
         ("human", "Question: {question}\n\nContext:\n{context}"),

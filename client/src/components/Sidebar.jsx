@@ -1,39 +1,49 @@
-export default function Sidebar({ history, activeQuery, onSelect, onClear }) {
+import { MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
+
+export default function Sidebar({ threads, activeId, onNew, onSelect, onRename, onDelete }) {
   return (
-    <aside className="hidden w-64 shrink-0 border-r border-line bg-card/60 p-5 md:block">
-      <div className="sticky top-8">
-        <h2 className="text-xs font-medium uppercase tracking-[0.18em] text-muted">Past questions</h2>
+    <aside className="hidden md:flex flex-col w-64 shrink-0 border-r border-line bg-card p-4 min-h-screen">
+      <button onClick={onNew} className="btn-primary flex items-center justify-center gap-2 mb-4">
+        <Plus size={16} /> New chat
+      </button>
 
-        {history.length === 0 ? (
-          <p className="mt-4 text-sm text-muted">No past questions yet.</p>
-        ) : (
-          <>
-            <ul className="mt-4 space-y-1">
-              {[...history].reverse().map((h) => (
-                <li key={h.query}>
-                  <button
-                    onClick={() => onSelect(h)}
-                    className={`w-full truncate rounded-lg px-3 py-2 text-left text-sm transition ${
-                      h.query === activeQuery
-                        ? 'bg-paper font-medium text-ink'
-                        : 'text-muted hover:bg-paper hover:text-ink'
-                    }`}
-                  >
-                    {h.query}
-                  </button>
-                </li>
-              ))}
-            </ul>
-
-            <button
-              onClick={onClear}
-              className="mt-4 text-xs text-muted underline underline-offset-4 hover:text-ink"
-            >
-              Clear history
-            </button>
-          </>
-        )}
+      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted mb-2">
+        <MessageSquare size={14} /> Chats
       </div>
+
+      {threads.length === 0 ? (
+        <p className="text-sm text-muted">No chats yet. Ask a question to start one.</p>
+      ) : (
+        <ul className="space-y-1">
+          {threads.map((t) => (
+            <li key={t.id} className="group relative">
+              <button
+                onClick={() => onSelect(t.id)}
+                className={`w-full text-left truncate rounded-lg px-3 py-2 pr-16 text-sm hover:bg-paper
+                  ${t.id === activeId ? 'bg-paper text-ink font-medium' : 'text-muted'}`}
+              >
+                {t.title}
+              </button>
+              <div className="absolute right-1 top-1/2 -translate-y-1/2 hidden group-hover:flex gap-1">
+                <button
+                  onClick={() => onRename(t)}
+                  title="Rename"
+                  className="p-1.5 rounded text-muted hover:text-ink hover:bg-line"
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  onClick={() => onDelete(t)}
+                  title="Delete"
+                  className="p-1.5 rounded text-muted hover:text-bad hover:bg-line"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </aside>
   )
 }
