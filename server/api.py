@@ -3,11 +3,12 @@ import os
 import tempfile
 from typing import List, Optional
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import Depends, FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+import auth
 import backend  # your existing LangGraph pipeline, unchanged
 import db
 
@@ -52,8 +53,39 @@ def health():
     return {"ok": True, "docs_loaded": backend.retriever is not None}
 
 
+# ---------- Auth ----------
+
+class Credentials(BaseModel):
+    email: str
+    password: str
+
+
+@api.post("/api/auth/signup")
+def signup(body: Credentials):
+    email, password = auth.clean_credentials(body.email, body.password)
+    user = db.create_user(email, auth.hash_password(password))
+    if not user:
+        raise HTTPException(409, "An account with this email already exists.")
+    return {"token": auth.create_token(user["id"]), "user": user}
+
+
+@api.post("/api/auth/login")
+def login(body: Credentials):
+    email = body.email.strip().lower()
+    row = db.get_user_by_email(email)
+    # same message for unknown email and wrong password, so emails can't be probed
+    if not row or not auth.verify_password(body.password, row["password_hash"]):
+        raise HTTPException(401, "Wrong email or password.")
+    return {"token": auth.create_token(row["id"]), "user": {"id": row["id"], "email": row["email"]}}
+
+
+@api.get("/api/auth/me")
+def me(user=Depends(auth.current_user)):
+    return user
+
+
 @api.post("/api/upload")
-async def upload(files: List[UploadFile] = File(...)):
+async def upload(files: List[UploadFile] = File(...), user=Depends(auth.current_user)):
     paths = []
     names = []
     for f in files:
@@ -92,12 +124,26 @@ NODE_LABELS = {
 }
 
 
+HISTORY_MESSAGES = 6      # last 3 question/answer pairs
+HISTORY_CHARS = 600       # cap per message so the prompt stays small
+
+
+def build_history(thread_id: str) -> str:
+    """Recent messages of this thread as plain text (short-term memory)."""
+    msgs = db.get_messages(thread_id)[-HISTORY_MESSAGES:]
+    lines = []
+    for m in msgs:
+        who = "User" if m["role"] == "user" else "Assistant"
+        lines.append(f"{who}: {m['content'][:HISTORY_CHARS]}")
+    return "\n".join(lines)
+
+
 def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
 @api.post("/api/ask")
-def ask(body: AskBody):
+def ask(body: AskBody, user=Depends(auth.current_user)):
     if backend.retriever is None:
         raise HTTPException(400, "Upload PDFs first.")
     q = body.query.strip()
@@ -105,16 +151,20 @@ def ask(body: AskBody):
         raise HTTPException(400, "Empty question.")
 
     thread_id = body.thread_id
+    history = ""
     if thread_id:
-        if not db.get_thread(thread_id):
+        if not db.get_thread(thread_id, user["id"]):
             raise HTTPException(404, "Thread not found.")
+        history = build_history(thread_id)  # read BEFORE saving the new question
         if db.count_messages(thread_id) == 0:
-            db.rename_thread(thread_id, q[:50])  # first question becomes the title
+            db.rename_thread(thread_id, user["id"], q[:50])  # first question becomes the title
         db.add_message(thread_id, "user", q)
 
     def stream():
-        state = backend.build_initial_state(q)
         try:
+            # follow-ups like "tell me more about that" become standalone questions
+            standalone = backend.condense_question(history, q)
+            state = backend.build_initial_state(standalone, history)
             # stream_mode="updates" yields {node_name: partial_state} after each node
             for update in backend.app.stream(
                 state, config={"recursion_limit": 80}, stream_mode="updates"
@@ -123,6 +173,7 @@ def ask(body: AskBody):
                     state.update(delta or {})
                     yield sse("step", {"node": node, "label": NODE_LABELS.get(node, node)})
             result = to_json_result(state)
+            result["asked"] = q  # what the user actually typed
             if thread_id:
                 db.add_message(thread_id, "assistant", result.get("answer") or "", result)
             yield sse("result", result)
@@ -138,7 +189,7 @@ class CompareBody(BaseModel):
 
 
 @api.post("/api/compare")
-def compare(body: CompareBody):
+def compare(body: CompareBody, user=Depends(auth.current_user)):
     if backend.retriever is None:
         raise HTTPException(400, "Upload PDFs first.")
     try:
@@ -154,33 +205,33 @@ class TitleBody(BaseModel):
 
 
 @api.get("/api/threads")
-def threads_list():
-    return db.list_threads()
+def threads_list(user=Depends(auth.current_user)):
+    return db.list_threads(user["id"])
 
 
 @api.post("/api/threads")
-def threads_create():
-    return db.create_thread()
+def threads_create(user=Depends(auth.current_user)):
+    return db.create_thread(user["id"])
 
 
 @api.get("/api/threads/{thread_id}")
-def threads_get(thread_id: str):
-    t = db.get_thread(thread_id)
+def threads_get(thread_id: str, user=Depends(auth.current_user)):
+    t = db.get_thread(thread_id, user["id"])
     if not t:
         raise HTTPException(404, "Thread not found.")
     return {**t, "messages": db.get_messages(thread_id)}
 
 
 @api.patch("/api/threads/{thread_id}")
-def threads_rename(thread_id: str, body: TitleBody):
-    if not db.get_thread(thread_id):
+def threads_rename(thread_id: str, body: TitleBody, user=Depends(auth.current_user)):
+    if not db.get_thread(thread_id, user["id"]):
         raise HTTPException(404, "Thread not found.")
     title = body.title.strip()[:80] or "New chat"
-    db.rename_thread(thread_id, title)
+    db.rename_thread(thread_id, user["id"], title)
     return {"id": thread_id, "title": title}
 
 
 @api.delete("/api/threads/{thread_id}")
-def threads_delete(thread_id: str):
-    db.delete_thread(thread_id)
+def threads_delete(thread_id: str, user=Depends(auth.current_user)):
+    db.delete_thread(thread_id, user["id"])
     return {"ok": True}

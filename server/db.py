@@ -22,8 +22,15 @@ def init_db():
     with _conn() as c:
         c.executescript(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                email         TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at    TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS threads (
                 id         TEXT PRIMARY KEY,
+                user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 title      TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -39,45 +46,89 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
             """
         )
+        # Older chat.db files (before login) have no user_id column: add it.
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(threads)")]
+        if "user_id" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN user_id INTEGER")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at)")
 
 
-def create_thread(title="New chat"):
-    tid = uuid.uuid4().hex
+# ---------- Users ----------
+
+def create_user(email, password_hash):
+    """Returns the new user, or None if the email is already registered."""
     now = _now()
-    with _conn() as c:
-        c.execute(
-            "INSERT INTO threads (id, title, created_at, updated_at) VALUES (?,?,?,?)",
-            (tid, title, now, now),
-        )
-    return {"id": tid, "title": title, "created_at": now, "updated_at": now}
+    try:
+        with _conn() as c:
+            cur = c.execute(
+                "INSERT INTO users (email, password_hash, created_at) VALUES (?,?,?)",
+                (email, password_hash, now),
+            )
+        return {"id": cur.lastrowid, "email": email}
+    except sqlite3.IntegrityError:
+        return None
 
 
-def list_threads():
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT id, title, created_at, updated_at FROM threads ORDER BY updated_at DESC"
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def get_thread(thread_id):
+def get_user_by_email(email):
     with _conn() as c:
         row = c.execute(
-            "SELECT id, title, created_at, updated_at FROM threads WHERE id = ?",
-            (thread_id,),
+            "SELECT id, email, password_hash FROM users WHERE email = ?", (email,)
         ).fetchone()
     return dict(row) if row else None
 
 
-def rename_thread(thread_id, title):
+def get_user(user_id):
     with _conn() as c:
-        c.execute("UPDATE threads SET title = ? WHERE id = ?", (title, thread_id))
+        row = c.execute("SELECT id, email FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row) if row else None
 
 
-def delete_thread(thread_id):
+# ---------- Threads (always scoped to one user) ----------
+
+def create_thread(user_id, title="New chat"):
+    tid = uuid.uuid4().hex
+    now = _now()
     with _conn() as c:
-        c.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+        c.execute(
+            "INSERT INTO threads (id, user_id, title, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (tid, user_id, title, now, now),
+        )
+    return {"id": tid, "title": title, "created_at": now, "updated_at": now}
 
+
+def list_threads(user_id):
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id, title, created_at, updated_at FROM threads "
+            "WHERE user_id = ? ORDER BY updated_at DESC",
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_thread(thread_id, user_id):
+    with _conn() as c:
+        row = c.execute(
+            "SELECT id, title, created_at, updated_at FROM threads WHERE id = ? AND user_id = ?",
+            (thread_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def rename_thread(thread_id, user_id, title):
+    with _conn() as c:
+        c.execute(
+            "UPDATE threads SET title = ? WHERE id = ? AND user_id = ?",
+            (title, thread_id, user_id),
+        )
+
+
+def delete_thread(thread_id, user_id):
+    with _conn() as c:
+        c.execute("DELETE FROM threads WHERE id = ? AND user_id = ?", (thread_id, user_id))
+
+
+# ---------- Messages (callers check thread ownership first) ----------
 
 def add_message(thread_id, role, content, result=None):
     now = _now()

@@ -13,3 +13,6 @@ python-dotenv
 faiss-cpu
 tavily-python
 pypdf
+
+bcrypt
+PyJWT

@@ -39,7 +39,8 @@ LOWER_TH = 0.3
 
 # State
 class State(TypedDict):
-    question: str # Stores the user's original question
+    question: str # Stores the user's question (rewritten to be standalone if it was a follow-up)
+    history: str # Recent conversation of this thread, formatted as text (short-term memory)
 
     docs: List[Document] # Stores all documents retrieved from the vector database.
     good_docs: List[Document] # After retrieval, CRAG evaluates every document.
@@ -102,9 +103,10 @@ def set_active_vector_store(paths: list):
 # -----------------------------
 # Initial state builder
 # -----------------------------
-def build_initial_state(question: str) -> dict:
+def build_initial_state(question: str, history: str = "") -> dict:
     return {
         "question": question,
+        "history": history,
         "docs": [],
         "good_docs": [],
         "verdict": "",
@@ -124,6 +126,41 @@ def build_initial_state(question: str) -> dict:
         "use_reason": "",
         "rewrite_tries": 0,
     }
+
+
+# -----------------------------
+# Short-term memory: turn a follow-up into a standalone question
+# -----------------------------
+class StandaloneQuestion(BaseModel):
+    question: str
+
+condense_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Given the conversation so far and the user's latest message, rewrite the latest message "
+            "as ONE standalone question that can be understood without the conversation.\n"
+            "- Resolve pronouns and references like 'it', 'that', 'he', 'the second one'.\n"
+            "- If the latest message is already standalone, return it unchanged.\n"
+            "- Do NOT answer it.\n"
+            "Return JSON with a single key: question"
+        ),
+        ("human", "Conversation so far:\n{history}\n\nLatest message: {question}"),
+    ]
+)
+
+condense_chain = condense_prompt | llm.with_structured_output(StandaloneQuestion, method="json_schema")
+
+
+def condense_question(history: str, question: str) -> str:
+    """No history -> no LLM call. Otherwise one small call to make the question standalone."""
+    if not history.strip():
+        return question
+    try:
+        out = condense_chain.invoke({"history": history, "question": question})
+        return (out.question or "").strip() or question
+    except Exception:
+        return question  # never block the answer if this helper fails
 
 
 # -----------------------------
@@ -176,14 +213,16 @@ direct_generation_prompt = ChatPromptTemplate.from_messages( #**** note this is 
             "system",
             "Answer using only your general knowledge.\n"
             "If it requires specific source-document info, say:\n"
-            "'I don't know based on my general knowledge.'"
+            "'I don't know based on my general knowledge.'\n\n"
+            "Earlier conversation (only to understand follow-up questions):\n{history}"
         ),
         ("human", "{question}"),
     ]
 )
 
 def generate_direct(state: State) -> State:
-    out = llm.invoke(direct_generation_prompt.format_messages(question=state["question"]))
+    out = llm.invoke(direct_generation_prompt.format_messages(
+        question=state["question"], history=state.get("history") or "(none)"))
     return {"answer": out.content}
 
 # -----------------------------
@@ -399,7 +438,9 @@ answer_prompt = ChatPromptTemplate.from_messages(
             "Be concise: give a short direct answer first, then at most 5 short bullet points if needed.\n"
             "Use simple Markdown only: short paragraphs and '-' bullet lists. "
             "Never use tables, HTML tags or <br>.\n"
-            "If the context is empty or insufficient, say: 'I don't know.'",
+            "If the context is empty or insufficient, say: 'I don't know.'\n\n"
+            "Earlier conversation (only to understand what a follow-up refers to; "
+            "never use it as a source of facts):\n{history}",
         ),
         ("human", "Question: {question}\n\nContext:\n{context}"),
     ]
@@ -407,7 +448,11 @@ answer_prompt = ChatPromptTemplate.from_messages(
 
 
 def generate(state: State) -> State:
-    out = (answer_prompt | llm).invoke({"question": state["question"], "context": state["refined_context"]})
+    out = (answer_prompt | llm).invoke({
+        "question": state["question"],
+        "context": state["refined_context"],
+        "history": state.get("history") or "(none)",
+    })
     return {"answer": out.content}
 
 
