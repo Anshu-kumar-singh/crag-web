@@ -1,5 +1,6 @@
 """Per-thread PDF storage: one FAISS index on disk for every chat thread."""
 import json
+import os
 import re
 import shutil
 import threading
@@ -9,7 +10,7 @@ from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import FAISS
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-ROOT = Path(__file__).parent / "data" / "indexes"
+ROOT = Path(os.getenv("DATA_DIR") or Path(__file__).parent) / "data" / "indexes"
 _lock = threading.Lock()
 _cache = {}          # thread_id -> FAISS vector store (so we don't reload from disk every question)
 EMBEDDINGS = None    # created on first use

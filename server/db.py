@@ -1,11 +1,13 @@
 import json
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "chat.db"
-
+# DATA_DIR lets Docker keep the database in a volume; locally it defaults to the server folder
+BASE_DIR = Path(os.getenv("DATA_DIR") or Path(__file__).parent)
+DB_PATH = BASE_DIR / "chat.db"
 
 def _conn():
     conn = sqlite3.connect(DB_PATH)
@@ -44,6 +46,13 @@ def init_db():
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
+            CREATE TABLE IF NOT EXISTS memories (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                fact       TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, id);
             """
         )
         # Older chat.db files (before login) have no user_id column: add it.
@@ -159,3 +168,46 @@ def count_messages(thread_id):
         return c.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id = ?", (thread_id,)
         ).fetchone()[0]
+
+
+# ---------- Long-term memory (facts about the user, shared by all their chats) ----------
+
+MAX_MEMORIES = 50
+
+
+def list_memories(user_id):
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id, fact, created_at FROM memories WHERE user_id = ? ORDER BY id DESC",
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]  # newest first
+
+
+def add_memories(user_id, facts):
+    """Saves new facts, skipping duplicates and respecting the cap. Returns how many were added."""
+    existing = {m["fact"].strip().lower() for m in list_memories(user_id)}
+    room = MAX_MEMORIES - len(existing)
+    added = 0
+    now = _now()
+    with _conn() as c:
+        for f in facts:
+            f = (f or "").strip()[:200]
+            if not f or f.lower() in existing or added >= room:
+                continue
+            c.execute(
+                "INSERT INTO memories (user_id, fact, created_at) VALUES (?,?,?)", (user_id, f, now)
+            )
+            existing.add(f.lower())
+            added += 1
+    return added
+
+
+def delete_memory(memory_id, user_id):
+    with _conn() as c:
+        c.execute("DELETE FROM memories WHERE id = ? AND user_id = ?", (memory_id, user_id))
+
+
+def clear_memories(user_id):
+    with _conn() as c:
+        c.execute("DELETE FROM memories WHERE user_id = ?", (user_id,))

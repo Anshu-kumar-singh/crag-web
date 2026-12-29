@@ -1,113 +1,127 @@
-const W = 100
-const H = 30
+// Live diagram of the LangGraph agent. Dark boxes = steps taken, green glow = latest step.
 
-// centre (x, y) of each node, laid out like your LangGraph diagram
+const W = 92   // node width
+const H = 26   // node height
+const R = 204  // x centre of the right column
+const L = 80   // x centre of the left column
+
 const NODES = {
-  decide_retrieval: [210, 62],
-  generate_direct: [75, 118],
-  retrieve: [210, 118],
-  eval_each_doc: [210, 174],
-  rewrite_query: [75, 174],
-  web_search: [75, 230],
-  refine: [210, 230],
-  generate: [210, 286],
-  is_sup: [210, 342],
-  revise_answer: [75, 342],
-  accept_answer: [210, 398],
-  is_use: [210, 454],
+  decide_retrieval: { x: R, y: 72, label: 'decide_retrieval' },
+  retrieve:         { x: R, y: 123, label: 'retrieve' },
+  eval_each_doc:    { x: R, y: 174, label: 'eval_each_doc' },
+  refine:           { x: R, y: 225, label: 'refine' },
+  generate:         { x: R, y: 277, label: 'generate' },
+  is_sup:           { x: R, y: 328, label: 'is_sup' },
+  accept_answer:    { x: R, y: 380, label: 'accept_answer' },
+  is_use:           { x: R, y: 431, label: 'is_use' },
+  generate_direct:  { x: L, y: 123, label: 'generate_direct' },
+  rewrite_query:    { x: L, y: 174, label: 'rewrite_query' },
+  web_search:       { x: L, y: 225, label: 'web_search' },
+  revise_answer:    { x: L, y: 328, label: 'revise_answer' },
 }
 
-// [path, dashed]. Dashed = a conditional route (the agent decides).
+// d = path, dashed = a decision (conditional edge), arrow = arrowhead at the end
 const EDGES = [
-  ['M210,24 V47'],                          // start -> decide_retrieval
-  ['M210,77 V103', true],                   // decide_retrieval -> retrieve
-  ['M160,62 H75 V103', true],               // decide_retrieval -> generate_direct
-  ['M25,118 H10 V510 H183'],                // generate_direct -> end
-  ['M210,133 V159'],                        // retrieve -> eval_each_doc
-  ['M160,174 H125', true],                  // eval_each_doc -> rewrite_query
-  ['M210,189 V215', true],                  // eval_each_doc -> refine
-  ['M75,189 V215'],                         // rewrite_query -> web_search
-  ['M125,230 H160'],                        // web_search -> refine
-  ['M210,245 V271'],                        // refine -> generate
-  ['M210,301 V327'],                        // generate -> is_sup
-  ['M160,336 H125', true],                  // is_sup -> revise_answer
-  ['M125,348 H160'],                        // revise_answer -> is_sup
-  ['M210,357 V383', true],                  // is_sup -> accept_answer
-  ['M210,413 V439'],                        // accept_answer -> is_use
-  ['M210,469 V500', true],                  // is_use -> end
-  ['M160,454 H142 V174 H125', true],        // is_use -> rewrite_query (not useful)
+  { d: `M${R} 36 V59`, arrow: true },
+  { d: `M${R - W / 2} 72 H${L} V110`, dashed: true, arrow: true },
+  { d: `M${R} 85 V110`, dashed: true, arrow: true },
+  { d: `M${R} 136 V161`, arrow: true },
+  { d: `M${R} 187 V212`, dashed: true, arrow: true },
+  { d: `M${R - W / 2} 174 H${L + W / 2}`, dashed: true, arrow: true },
+  { d: `M${L} 187 V212`, arrow: true },
+  { d: `M${L + W / 2} 225 H${R - W / 2}`, arrow: true },
+  { d: `M${R} 238 V264`, arrow: true },
+  { d: `M${R} 290 V315`, arrow: true },
+  { d: `M${R - W / 2} 322 H${L + W / 2}`, dashed: true, arrow: true },
+  { d: `M${L + W / 2} 334 H${R - W / 2}`, arrow: true },
+  { d: `M${R} 341 V367`, dashed: true, arrow: true },
+  { d: `M${R} 393 V418`, arrow: true },
+  { d: `M${R} 444 V473`, dashed: true, arrow: true },
+  { d: `M${R - W / 2} 431 H140 V174`, dashed: true },
+  { d: `M${L - W / 2} 123 H21 V483 H${R - 25}`, arrow: true },
 ]
 
-function Node({ id, x, y, w, h, state }) {
-  const dark = state !== 'idle'
+const INK = '#1c1b19'
+
+function Pill({ x, y, label, dark }) {
   return (
-    <g className={state === 'active' ? 'node-active' : undefined}>
+    <g>
       <rect
-        x={x - w / 2}
-        y={y - h / 2}
-        width={w}
-        height={h}
-        rx={h > 20 ? 8 : h / 2}
-        fill={dark ? '#1c1b19' : '#ffffff'}
-        stroke={state === 'active' ? '#2f7d4f' : dark ? '#1c1b19' : '#e3e1db'}
-        strokeWidth={state === 'active' ? 2 : 1}
+        x={x - 25} y={y - 10} width={50} height={20} rx={10}
+        fill={dark ? INK : '#fff'} stroke={dark ? INK : '#d6d3cb'}
       />
-      <text x={x} y={y + 3.5} textAnchor="middle" fontSize="10.5" fill={dark ? '#ffffff' : '#6e6b64'}>
-        {id}
+      <text x={x} y={y + 3.5} textAnchor="middle" fontSize={10} fontWeight={600} fill={dark ? '#fff' : INK}>
+        {label}
       </text>
     </g>
   )
 }
 
-// visited: node names in the order they finished. running: is the agent still working.
-// finished: did we get a final result.
-export default function GraphPanel({ visited, running, finished }) {
-  const active = running ? visited[visited.length - 1] : null
-  const stateOf = (id) => (id === active ? 'active' : visited.includes(id) ? 'visited' : 'idle')
+function Node({ name, visited, active }) {
+  const n = NODES[name]
+  return (
+    <g className={active ? 'node-active' : ''}>
+      <rect
+        x={n.x - W / 2} y={n.y - H / 2} width={W} height={H} rx={8}
+        fill={visited ? INK : '#fff'}
+        stroke={active ? '#2f7d4f' : visited ? INK : '#d6d3cb'}
+        strokeWidth={active ? 2 : 1}
+      />
+      <text
+        x={n.x} y={n.y + 3.5} textAnchor="middle"
+        fontSize={10} fontWeight={600}
+        fill={visited ? '#fff' : INK}
+      >
+        {n.label}
+      </text>
+    </g>
+  )
+}
+
+export default function GraphPanel({ visited = [], running, finished }) {
+  const seen = new Set(visited)
+  const last = visited[visited.length - 1]
+  const started = running || visited.length > 0
 
   return (
-    <aside className="hidden w-[360px] shrink-0 border-l border-line bg-card/60 p-6 xl:block">
-      <div className="sticky top-8">
-        <h2 className="text-xs font-medium uppercase tracking-[0.18em] text-muted">
-          How the agent works
-        </h2>
+    <aside className="hidden xl:flex w-[440px] h-screen flex-col border-l border-line bg-paper px-5 py-5">
+      <h2 className="mb-3 text-xs font-semibold uppercase tracking-[0.18em] text-muted">
+        How the agent works
+      </h2>
 
-        <div className="mt-4 rounded-lg border border-line bg-white p-3">
-          <svg viewBox="0 0 272 530" className="w-full" role="img" aria-label="Agent pipeline diagram">
-            <defs>
-              <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-                <path d="M0,0 L8,4 L0,8 z" fill="#9a968d" />
-              </marker>
-            </defs>
+      {/* The diagram takes the free height and scales to fit, so the panel never scrolls */}
+      <div className="flex-1 min-h-0 rounded-2xl border border-line bg-card p-2">
+        <svg className="h-full w-full" viewBox="0 8 272 492" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <marker id="arrowhead" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0 L8 4 L0 8 z" fill="#8d8a82" />
+            </marker>
+          </defs>
 
-            {EDGES.map(([d, dashed], i) => (
-              <path
-                key={i}
-                d={d}
-                fill="none"
-                stroke="#b9b5ab"
-                strokeWidth="1.2"
-                strokeDasharray={dashed ? '3 3' : undefined}
-                markerEnd="url(#arrow)"
-              />
-            ))}
+          {EDGES.map((e, i) => (
+            <path
+              key={i} d={e.d} fill="none" stroke="#8d8a82" strokeWidth={1.1}
+              strokeDasharray={e.dashed ? '3 3' : undefined}
+              markerEnd={e.arrow ? 'url(#arrowhead)' : undefined}
+            />
+          ))}
 
-            {Object.entries(NODES).map(([id, [x, y]]) => (
-              <Node key={id} id={id} x={x} y={y} w={W} h={H} state={stateOf(id)} />
-            ))}
-
-            <Node id="start" x={210} y={14} w={54} h={20} state={visited.length > 0 ? 'visited' : 'idle'} />
-            <Node id="end" x={210} y={510} w={54} h={20} state={finished ? 'visited' : 'idle'} />
-          </svg>
-        </div>
-
-        <ul className="mt-4 space-y-1.5 text-xs leading-relaxed text-muted">
-          <li>Dark boxes are steps the agent has taken. The green glow is the latest one.</li>
-          <li>Dotted arrows are decisions. Solid arrows are fixed steps.</li>
-          <li>Weak retrieval sends the agent to <span className="text-ink">web search</span>.</li>
-          <li>An ungrounded answer is <span className="text-ink">revised</span> and checked again.</li>
-        </ul>
+          <Pill x={R} y={26} label="start" dark={started} />
+          {Object.keys(NODES).map((name) => (
+            <Node
+              key={name} name={name}
+              visited={seen.has(name)}
+              active={running && name === last}
+            />
+          ))}
+          <Pill x={R} y={483} label="end" dark={finished} />
+        </svg>
       </div>
+
+      <p className="mt-3 text-xs leading-relaxed text-muted">
+        Dark boxes are steps the agent has taken. The green glow is the latest one. Dotted arrows are
+        decisions; solid arrows are fixed steps.
+      </p>
     </aside>
   )
 }

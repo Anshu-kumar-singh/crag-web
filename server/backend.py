@@ -35,6 +35,7 @@ LOWER_TH = 0.3
 class State(TypedDict):
     question: str # Stores the user's question (rewritten to be standalone if it was a follow-up)
     thread_id: str # which chat thread this question belongs to (selects its PDFs)
+    memory: str # Long-term facts about the user (same in every chat), formatted as text
     history: str # Recent conversation of this thread, formatted as text (short-term memory)
 
     docs: List[Document] # Stores all documents retrieved from the vector database.
@@ -77,9 +78,10 @@ class State(TypedDict):
 # -----------------------------
 # Initial state builder
 # -----------------------------
-def build_initial_state(question: str, history: str = "", thread_id: str = "") -> dict:
+def build_initial_state(question: str, history: str = "", thread_id: str = "", memory: str = "") -> dict:
     return {
         "question": question,
+        "memory": memory,
         "thread_id": thread_id,
         "history": history,
         "docs": [],
@@ -101,6 +103,51 @@ def build_initial_state(question: str, history: str = "", thread_id: str = "") -
         "use_reason": "",
         "rewrite_tries": 0,
     }
+
+
+# -----------------------------
+# Long-term memory: pull durable facts about the user out of what they say
+# -----------------------------
+class ExtractedFacts(BaseModel):
+    facts: List[str] = Field(default_factory=list)
+
+memory_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You maintain a short profile of the user for a chat assistant.\n"
+            "From the user's message, extract durable facts the user states about THEMSELVES "
+            "(name, role, studies, skills, projects, goals, language, how they like answers formatted).\n"
+            "Rules:\n"
+            "- Only facts the user explicitly states. Never guess or infer.\n"
+            "- Not questions, not facts about the world, not one-off requests, not temporary situations.\n"
+            "- NEVER store sensitive data: health, money, passwords, ID numbers, addresses, phone numbers, "
+            "or anything about other private people.\n"
+            "- Each fact is one short sentence starting with 'User'. Example: 'User is called Anshu.'\n"
+            "- Skip facts already known (listed below).\n"
+            "- Most messages contain no new fact: return an empty list.\n"
+            "Return JSON with a single key: facts (list of strings)."
+        ),
+        ("human", "Already known:\n{known}\n\nUser message: {message}"),
+    ]
+)
+
+memory_chain = memory_prompt | llm.with_structured_output(ExtractedFacts, method="json_schema")
+
+# Cheap pre-check: only call the LLM if the message talks about the user (saves daily quota)
+_PERSONAL = re.compile(r"\b(i|i'm|im|i am|i've|ive|i'll|my|me|mine|myself|call me|remember)\b", re.I)
+
+
+def extract_memories(message: str, known: List[str]) -> List[str]:
+    if not _PERSONAL.search(message or ""):
+        return []
+    try:
+        out = memory_chain.invoke(
+            {"known": "\n".join(f"- {k}" for k in known) or "(nothing yet)", "message": message}
+        )
+        return [f.strip() for f in out.facts if f and f.strip()][:5]
+    except Exception:
+        return []  # memory is a bonus: never break the chat because of it
 
 
 # -----------------------------
@@ -159,6 +206,8 @@ decide_retrieval_prompt = ChatPromptTemplate.from_messages(
             "- should_retrieve=True if the question mentions the pdf, document, resume or file.\n"
             "- should_retrieve=False ONLY for purely generic knowledge questions "
             "(e.g. 'what is a neural network') that clearly do not depend on any document.\n"
+            "- should_retrieve=False for questions only about the user themselves or this conversation "
+            "(e.g. 'what is my name', 'what did I just ask', 'what do you know about me').\n"
             "- If unsure, choose True."
         ),
         ("human", "Question: {question}"),
@@ -186,10 +235,11 @@ direct_generation_prompt = ChatPromptTemplate.from_messages( #**** note this is 
     [
         (
             "system",
-            "Answer using only your general knowledge.\n"
+            "Answer using only your general knowledge, the user profile and the earlier conversation.\n"
             "If it requires specific source-document info, say:\n"
             "'I don't know based on my general knowledge.'\n\n"
-            "Earlier conversation (only to understand follow-up questions):\n{history}"
+            "User profile:\n{memory}\n\n"
+            "Earlier conversation:\n{history}"
         ),
         ("human", "{question}"),
     ]
@@ -197,7 +247,8 @@ direct_generation_prompt = ChatPromptTemplate.from_messages( #**** note this is 
 
 def generate_direct(state: State) -> State:
     out = llm.invoke(direct_generation_prompt.format_messages(
-        question=state["question"], history=state.get("history") or "(none)"))
+        question=state["question"], history=state.get("history") or "(none)",
+        memory=state.get("memory") or "(none)"))
     return {"answer": out.content}
 
 # -----------------------------
@@ -415,6 +466,7 @@ answer_prompt = ChatPromptTemplate.from_messages(
             "Use simple Markdown only: short paragraphs and '-' bullet lists. "
             "Never use tables, HTML tags or <br>.\n"
             "If the context is empty or insufficient, say: 'I don't know.'\n\n"
+            "User profile (only to personalise tone and format; never a source of facts):\n{memory}\n\n"
             "Earlier conversation (only to understand what a follow-up refers to; "
             "never use it as a source of facts):\n{history}",
         ),
@@ -428,6 +480,7 @@ def generate(state: State) -> State:
         "question": state["question"],
         "context": state["refined_context"],
         "history": state.get("history") or "(none)",
+        "memory": state.get("memory") or "(none)",
     })
     return {"answer": out.content}
 
@@ -682,7 +735,7 @@ def plain_rag_answer(question: str, thread_id: str = "") -> str:
     r = store.get_retriever(thread_id)
     docs = r.invoke(question) if r else []  # plain retrieval, no grading
     context = "\n\n".join(d.page_content for d in docs).strip()
-    out = (answer_prompt | llm).invoke({"question": question, "context": context, "history": "(none)"})
+    out = (answer_prompt | llm).invoke({"question": question, "context": context, "history": "(none)", "memory": "(none)"})
     return out.content
 
 

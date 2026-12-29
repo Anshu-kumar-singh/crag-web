@@ -6,6 +6,7 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 import auth
@@ -135,6 +136,9 @@ NODE_LABELS = {
 }
 
 
+# Graph nodes whose LLM output is the answer text (streamed word by word)
+STREAM_NODES = {"generate", "generate_direct"}
+
 HISTORY_MESSAGES = 6      # last 3 question/answer pairs
 HISTORY_CHARS = 600       # cap per message so the prompt stays small
 
@@ -147,6 +151,20 @@ def build_history(thread_id: str) -> str:
         who = "User" if m["role"] == "user" else "Assistant"
         lines.append(f"{who}: {m['content'][:HISTORY_CHARS]}")
     return "\n".join(lines)
+
+
+MEMORY_IN_PROMPT = 20  # newest facts sent to the model
+
+
+def build_memory(user_id: int) -> str:
+    facts = [m["fact"] for m in db.list_memories(user_id)[:MEMORY_IN_PROMPT]]
+    return "\n".join(f"- {f}" for f in facts)
+
+
+def remember(user_id: int, message: str):
+    """Runs after the answer is sent: saves new durable facts about the user."""
+    known = [m["fact"] for m in db.list_memories(user_id)]
+    db.add_memories(user_id, backend.extract_memories(message, known))
 
 
 def sse(event: str, data: dict) -> str:
@@ -169,18 +187,29 @@ def ask(body: AskBody, user=Depends(auth.current_user)):
             db.rename_thread(thread_id, user["id"], q[:50])  # first question becomes the title
         db.add_message(thread_id, "user", q)
 
+    memory = build_memory(user["id"])
+
     def stream():
         try:
             # follow-ups like "tell me more about that" become standalone questions
             standalone = backend.condense_question(history, q)
-            state = backend.build_initial_state(standalone, history, thread_id or "")
+            state = backend.build_initial_state(standalone, history, thread_id or "", memory)
             # stream_mode="updates" yields {node_name: partial_state} after each node
-            for update in backend.app.stream(
-                state, config={"recursion_limit": 80}, stream_mode="updates"
+            # "updates" = a node finished; "messages" = the LLM produced another piece of text
+            for mode, payload in backend.app.stream(
+                state, config={"recursion_limit": 80}, stream_mode=["updates", "messages"]
             ):
-                for node, delta in update.items():
-                    state.update(delta or {})
-                    yield sse("step", {"node": node, "label": NODE_LABELS.get(node, node)})
+                if mode == "updates":
+                    for node, delta in payload.items():
+                        state.update(delta or {})
+                        yield sse("step", {"node": node, "label": NODE_LABELS.get(node, node)})
+                else:
+                    chunk, meta = payload
+                    node = meta.get("langgraph_node")
+                    text = chunk.content
+                    # only the nodes that write the answer; the grading calls stay hidden
+                    if node in STREAM_NODES and isinstance(text, str) and text:
+                        yield sse("token", {"node": node, "text": text})
             result = to_json_result(state)
             result["asked"] = q  # what the user actually typed
             if thread_id:
@@ -189,7 +218,11 @@ def ask(body: AskBody, user=Depends(auth.current_user)):
         except Exception as e:
             yield sse("error", {"message": str(e)})
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        background=BackgroundTask(remember, user["id"], q),  # runs after the answer is delivered
+    )
 
 
 class CompareBody(BaseModel):
@@ -248,4 +281,36 @@ def threads_delete(thread_id: str, user=Depends(auth.current_user)):
     if db.get_thread(thread_id, user["id"]):
         db.delete_thread(thread_id, user["id"])
         store.delete(thread_id)  # remove this chat's PDF index from disk too
+    return {"ok": True}
+
+
+# ---------- Long-term memory ----------
+
+class FactBody(BaseModel):
+    fact: str
+
+
+@api.get("/api/memories")
+def memories_list(user=Depends(auth.current_user)):
+    return db.list_memories(user["id"])
+
+
+@api.post("/api/memories")
+def memories_add(body: FactBody, user=Depends(auth.current_user)):
+    if not body.fact.strip():
+        raise HTTPException(400, "Write something to remember.")
+    if db.add_memories(user["id"], [body.fact]) == 0:
+        raise HTTPException(409, "Already saved, or the memory is full (50 facts max).")
+    return db.list_memories(user["id"])
+
+
+@api.delete("/api/memories/{memory_id}")
+def memories_delete(memory_id: int, user=Depends(auth.current_user)):
+    db.delete_memory(memory_id, user["id"])
+    return {"ok": True}
+
+
+@api.delete("/api/memories")
+def memories_clear(user=Depends(auth.current_user)):
+    db.clear_memories(user["id"])
     return {"ok": True}

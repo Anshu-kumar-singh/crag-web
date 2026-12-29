@@ -63,9 +63,10 @@ export function uploadPdfs(threadId, files) {
   return request(`/api/threads/${threadId}/upload`, { method: 'POST', body: form }, 'Upload failed')
 }
 
-// Runs the pipeline and calls onStep({node,label}) live as each graph node finishes.
+// Runs the pipeline. Calls onStep({node,label}) as each graph node finishes and
+// onToken({node,text}) for every piece of the answer as it is written.
 // Resolves with the final result object.
-export async function askQuestion(query, threadId, onStep) {
+export async function askQuestion(query, threadId, onStep, onToken) {
   let res
   try {
     res = await fetch('/api/ask', withAuth(json('POST', { query, thread_id: threadId })))
@@ -92,6 +93,7 @@ export async function askQuestion(query, threadId, onStep) {
       const event = /^event: (.*)$/m.exec(msg)?.[1]
       const data = JSON.parse(/^data: (.*)$/m.exec(msg)?.[1] || '{}')
       if (event === 'step') onStep(data)
+      else if (event === 'token') onToken?.(data)
       else if (event === 'result') result = data
       else if (event === 'error') throw new Error(data.message)
     }
@@ -119,3 +121,12 @@ export const renameThread = (id, title) =>
   request(`/api/threads/${id}`, json('PATCH', { title }), 'Could not rename chat')
 export const deleteThread = (id) =>
   request(`/api/threads/${id}`, { method: 'DELETE' }, 'Could not delete chat')
+
+// ---------- Long-term memory ----------
+export const listMemories = () => request('/api/memories', {}, 'Could not load memory')
+export const addMemory = (fact) =>
+  request('/api/memories', json('POST', { fact }), 'Could not save memory')
+export const deleteMemory = (id) =>
+  request(`/api/memories/${id}`, { method: 'DELETE' }, 'Could not delete memory')
+export const clearMemories = () =>
+  request('/api/memories', { method: 'DELETE' }, 'Could not clear memory')

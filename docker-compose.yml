@@ -1,0 +1,20 @@
+services:
+  server:
+    build: ./server
+    env_file: ./server/.env          # GROQ_API_KEY, TAVILY_API_KEY, JWT_SECRET
+    volumes:
+      - app-data:/app/storage        # chat.db and the PDF indexes live here, outside the container
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  client:
+    build: ./client
+    ports:
+      - "8080:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  app-data:
